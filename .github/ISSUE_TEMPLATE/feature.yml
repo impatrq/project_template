@@ -1,0 +1,34 @@
+name: ✨ Nueva funcionalidad o tarea
+description: Algo que hay que hacer o agregar al proyecto
+title: "feat: "
+labels: ["tipo: feature"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Área
+      options: [Hardware, Firmware, Software, Mecánica, Testing, Documentación, Otra]
+    validations:
+      required: true
+  - type: textarea
+    id: descripcion
+    attributes:
+      label: Descripción
+      description: ¿Qué hay que hacer y para qué?
+    validations:
+      required: true
+  - type: textarea
+    id: criterios
+    attributes:
+      label: Criterios de aceptación
+      description: ¿Cómo sabemos que está terminado?
+      placeholder: |
+        - [ ] El sensor reporta la temperatura cada 1 s por UART
+        - [ ] Está documentado en el README
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: Información adicional
+      description: Links, hojas de datos, bocetos, dependencias con otras tareas.

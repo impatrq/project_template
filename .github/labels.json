@@ -1,0 +1,23 @@
+[
+  { "name": "area: hardware",      "color": "b60205", "description": "Esquemáticos, PCB, BOM, componentes" },
+  { "name": "area: firmware",      "color": "d93f0b", "description": "Código que corre en el microcontrolador" },
+  { "name": "area: software",      "color": "0e8a16", "description": "Aplicaciones de PC, web, móvil o backend" },
+  { "name": "area: mecánica",      "color": "5319e7", "description": "Gabinete, piezas 3D, planos mecánicos" },
+  { "name": "area: testing",       "color": "fbca04", "description": "Pruebas, mediciones, validación" },
+  { "name": "area: documentación", "color": "0075ca", "description": "README, informes, manuales, diagramas" },
+  { "name": "area: ci/infra",      "color": "1d76db", "description": "Automatizaciones, GitHub Actions, herramientas" },
+
+  { "name": "tipo: feature",       "color": "a2eeef", "description": "Nueva funcionalidad" },
+  { "name": "tipo: bug",           "color": "d73a4a", "description": "Algo no funciona como debería" },
+  { "name": "tipo: mejora",        "color": "84b6eb", "description": "Mejora de algo que ya existe" },
+  { "name": "tipo: refactor",      "color": "c5def5", "description": "Reorganización sin cambio de comportamiento" },
+  { "name": "tipo: tarea",         "color": "ededed", "description": "Tarea general, investigación o compra" },
+
+  { "name": "prioridad: alta",     "color": "e11d21", "description": "Bloquea el avance del proyecto" },
+  { "name": "prioridad: media",    "color": "f9a825", "description": "Importante, pero no bloquea" },
+  { "name": "prioridad: baja",     "color": "c2e0c6", "description": "Puede esperar" },
+
+  { "name": "bloqueado",           "color": "000000", "description": "Depende de otra tarea, compra o decisión" },
+  { "name": "necesita ayuda",      "color": "008672", "description": "Se necesita ayuda del docente u otro grupo" },
+  { "name": "no cumple convenciones", "color": "e99695", "description": "Puesto por el bot: el PR no cumple las convenciones" }
+]

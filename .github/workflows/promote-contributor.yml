@@ -1,0 +1,97 @@
+name: Promote contributor
+
+# Cuando se mergea el primer PR de un alumno (enviado desde su fork) y ese PR lo
+# aprobó un docente (admin o maintainer del repo), lo invita como colaborador con
+# permiso de escritura. A partir de ahí sus aprobaciones cuentan para mergear PRs.
+#
+# Requiere el secret COLLABORATOR_TOKEN (de la organización o del repo): un token
+# fine-grained con permiso "Administration: Read and write" sobre los repos.
+# El GITHUB_TOKEN de Actions no puede agregar colaboradores.
+#
+# Se dispara al mergear y no al aprobar porque los eventos de review en PRs desde
+# forks no reciben secrets. El merge exige la aprobación igual (ruleset de main).
+# Es seguro usar pull_request_target: nunca se hace checkout ni se ejecuta código del PR.
+
+on:
+  pull_request_target:
+    types: [closed]
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+env:
+  # Permiso que recibe el alumno: push (= write) es el mínimo con el que sus aprobaciones cuentan.
+  PROMOTED_PERMISSION: "push"
+
+jobs:
+  promote:
+    name: Dar permisos al autor
+    if: github.event.pull_request.merged == true && github.event.pull_request.user.type != 'Bot'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        env:
+          COLLABORATOR_TOKEN: ${{ secrets.COLLABORATOR_TOKEN }}
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            const { owner, repo } = context.repo;
+            const author = pr.user.login;
+
+            async function role(username) {
+              try {
+                const { data } = await github.rest.repos.getCollaboratorPermissionLevel({ owner, repo, username });
+                return data.role_name;
+              } catch {
+                return 'none';
+              }
+            }
+            const comment = (body) => github.rest.issues.createComment({ owner, repo, issue_number: pr.number, body });
+
+            if (['admin', 'maintain', 'write'].includes(await role(author))) {
+              core.info(`${author} ya tiene permisos de escritura.`);
+              return;
+            }
+
+            // Última review de cada persona: ¿algún docente aprobó?
+            const reviews = await github.paginate(github.rest.pulls.listReviews, {
+              owner, repo, pull_number: pr.number, per_page: 100,
+            });
+            const latest = new Map();
+            for (const r of reviews) if (r.state !== 'COMMENTED') latest.set(r.user.login, r.state);
+            const approvers = [...latest].filter(([, s]) => s === 'APPROVED').map(([u]) => u);
+            const teachers = [];
+            for (const u of approvers) if (['admin', 'maintain'].includes(await role(u))) teachers.push(u);
+
+            if (!teachers.length) {
+              core.notice(`El PR de ${author} no lo aprobó un docente: no se otorgan permisos.`);
+              await comment(
+                `@${author}, tu PR se mergeó, pero no recibiste permisos para revisar PRs ` +
+                `porque tu primer PR tiene que aprobarlo un docente. Se van a otorgar cuando un docente apruebe uno de tus próximos PRs.`
+              );
+              return;
+            }
+
+            if (!process.env.COLLABORATOR_TOKEN) {
+              core.setFailed('Falta el secret COLLABORATOR_TOKEN: no se puede invitar al alumno como colaborador.');
+              return;
+            }
+
+            const admin = getOctokit(process.env.COLLABORATOR_TOKEN);
+            const res = await admin.rest.repos.addCollaborator({
+              owner, repo, username: author, permission: process.env.PROMOTED_PERMISSION,
+            });
+
+            const invited = res.status === 201;
+            await comment(
+              `## 🎉 ¡Primer PR aprobado!\n\n` +
+              `@${author}, ${teachers.map(t => '@' + t).join(', ')} ${teachers.length > 1 ? 'aprobaron' : 'aprobó'} tu primer PR. ` +
+              `Ahora podés revisar y aprobar los PRs de tus compañeros, y mover tarjetas en el tablero del proyecto.\n\n` +
+              (invited
+                ? `Para activar los permisos, aceptá la invitación: ${context.serverUrl}/${owner}/${repo}/invitations`
+                : 'Los permisos ya están activos.') +
+              `\n\nSeguí trabajando desde tu fork: los cambios a \`main\` siguen entrando solo por PR.`
+            );
+            core.info(invited ? `Invitación enviada a ${author}.` : `${author} agregado como colaborador.`);

@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Hook local que rechaza commits que no siguen Conventional Commits (Angular).
+# Activalo una vez por clon con:   git config core.hooksPath .githooks
+
+msg_file="$1"
+header="$(head -n1 "$msg_file")"
+
+# Commits generados por git (merge, revert, fixup/squash durante un rebase)
+case "$header" in
+  "Merge "*|"Revert \""*|"fixup! "*|"squash! "*|"amend! "*) exit 0 ;;
+esac
+
+types='build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test'
+if ! printf '%s' "$header" | grep -Eq "^($types)(\([a-z0-9][a-z0-9._/-]*\))?!?: [^ ].*$"; then
+  cat >&2 <<EOF
+✗ Mensaje de commit inválido:
+    $header
+
+  Formato:  <tipo>(<alcance opcional>): <descripción>
+  Tipos:    ${types//|/, }
+  Ejemplos: feat(firmware): agregar lectura del sensor de temperatura
+            fix(hardware): corregir footprint del regulador
+            docs: actualizar README con instrucciones de armado
+EOF
+  exit 1
+fi
+
+if [ "${#header}" -gt 100 ]; then
+  echo "✗ La primera línea del commit tiene ${#header} caracteres (máximo 100)." >&2
+  exit 1
+fi
+
+case "$header" in
+  *.) echo "✗ La primera línea del commit no debe terminar en punto." >&2; exit 1 ;;
+esac

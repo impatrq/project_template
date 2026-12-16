@@ -1,0 +1,326 @@
+name: PR checks
+
+# Valida que cada PR cumpla las convenciones del proyecto:
+#   - nombre de rama <tipo>/<autor>/<cambio>
+#   - título del PR en formato Conventional Commits
+#   - descripción del PR completa (según .github/pull_request_template.md)
+#   - todos los commits en formato Conventional Commits (Angular)
+#   - al menos un label de área (el bot lo asigna según las carpetas o el alcance del título)
+#   - que no modifique archivos protegidos (.github/), salvo admins y maintainers
+# Si algo falla: el check queda en rojo (bloquea el merge si es check requerido),
+# el bot comenta qué corregir y pone el label "no cumple convenciones".
+#
+# Se usa pull_request_target para que el workflow se ejecute siempre con la versión
+# de main: un PR no puede modificar este archivo para saltearse el chequeo.
+# Es seguro porque nunca se hace checkout ni se ejecuta código del PR.
+
+on:
+  pull_request_target:
+    types: [opened, edited, synchronize, reopened, labeled, unlabeled, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: pr-checks-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  # Cerrar automáticamente el PR si el nombre de la rama es inválido.
+  # Una rama no se puede renombrar sin cerrar el PR, así que hay que abrir uno nuevo igual.
+  CLOSE_ON_INVALID_BRANCH: "true"
+  # Label que el bot agrega cuando el PR no cumple las convenciones.
+  FAIL_LABEL: "no cumple convenciones"
+  # Prefijo de los labels de área. Se exige al menos uno (el bot los asigna solo, ver AREA_RULES).
+  REQUIRED_LABEL_PREFIX: "area: "
+  # Cómo asigna el bot los labels de área: por alcance del título o por ruta de los archivos
+  # ("*.md" = cualquier archivo terminado en .md).
+  AREA_RULES: >-
+    {
+      "area: hardware":      { "scopes": ["hardware", "hw", "pcb"],          "paths": ["hardware/"] },
+      "area: firmware":      { "scopes": ["firmware", "fw"],                 "paths": ["firmware/"] },
+      "area: software":      { "scopes": ["software", "sw", "app", "web"],   "paths": ["software/"] },
+      "area: mecánica":      { "scopes": ["mecanica", "mecánica", "mec"],    "paths": ["mecanica/"] },
+      "area: testing":       { "scopes": ["testing", "test", "tests"],       "paths": ["tests/", "test/"] },
+      "area: documentación": { "scopes": ["docs", "documentacion", "documentación"], "paths": ["docs/", "*.md"] },
+      "area: ci/infra":      { "scopes": ["ci", "infra"],                    "paths": [".github/", "scripts/", ".githooks/"] }
+    }
+  # Rutas que solo pueden modificar admins y maintainers (separadas por coma).
+  PROTECTED_PATHS: ".github/"
+  # Cerrar automáticamente el PR si modifica rutas protegidas.
+  CLOSE_ON_PROTECTED_CHANGES: "true"
+
+jobs:
+  validate:
+    name: Validar convenciones del PR
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validar rama, título, descripción, commits y labels
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            const { owner, repo } = context.repo;
+            const MARKER = '<!-- pr-checks-bot -->';
+
+            const TYPES = ['build', 'chore', 'ci', 'docs', 'feat', 'fix', 'perf', 'refactor', 'revert', 'style', 'test'];
+            const T = TYPES.join('|');
+            const KEBAB = '[a-z0-9]+(?:-[a-z0-9]+)*';
+            const BRANCH_RE = new RegExp(`^(${T})/(${KEBAB})/([a-z0-9]+(?:[-.][a-z0-9]+)*)$`);
+            const HEADER_RE = new RegExp(`^(${T})(\\([a-z0-9][a-z0-9._/-]*\\))?!?: \\S.*$`);
+            const MAX_HEADER = 100;
+
+            // Los PRs de bots (dependabot, etc.) no se validan.
+            if (pr.user.type === 'Bot') {
+              core.info(`PR de un bot (${pr.user.login}): se omite la validación.`);
+              return;
+            }
+
+            const errors = { branch: [], title: [], body: [], commits: [], labels: [], files: [] };
+
+            // Valida un encabezado de commit o título de PR. Devuelve null o el motivo del error.
+            function checkHeader(header) {
+              if (!HEADER_RE.test(header)) {
+                return 'no tiene el formato `<tipo>(<alcance opcional>): <descripción>`';
+              }
+              if (header.length > MAX_HEADER) {
+                return `supera los ${MAX_HEADER} caracteres (${header.length})`;
+              }
+              if (header.trimEnd().endsWith('.')) {
+                return 'no debe terminar en punto';
+              }
+              return null;
+            }
+
+            // 1. Nombre de rama
+            const branch = pr.head.ref;
+            const branchOk = BRANCH_RE.test(branch);
+            if (!branchOk) {
+              errors.branch.push(
+                `La rama \`${branch}\` no sigue la convención \`<tipo>/<autor>/<cambio>\` ` +
+                `(todo en minúsculas, palabras separadas por guiones). ` +
+                `Ejemplo: \`feat/jperez/sensor-temperatura\`. Tipos válidos: ${TYPES.map(t => '`' + t + '`').join(', ')}.`
+              );
+            }
+
+            // 2. Título del PR
+            const titleError = checkHeader(pr.title.trim());
+            if (titleError) {
+              errors.title.push(`El título \`${pr.title}\` ${titleError}. Ejemplo: \`feat(firmware): agregar lectura del sensor\`.`);
+            }
+
+            // 3. Descripción del PR
+            const body = (pr.body || '').replace(/<!--[\s\S]*?-->/g, '').replace(/\r/g, '');
+            const sections = {};
+            for (const chunk of body.split(/^##\s+/m).slice(1)) {
+              const nl = chunk.indexOf('\n');
+              const heading = (nl === -1 ? chunk : chunk.slice(0, nl)).trim().toLowerCase();
+              sections[heading] = nl === -1 ? '' : chunk.slice(nl + 1).trim();
+            }
+            const section = (start) => {
+              const key = Object.keys(sections).find(k => k.startsWith(start));
+              return key === undefined ? null : sections[key];
+            };
+
+            if (!body.trim()) {
+              errors.body.push('La descripción está vacía. Usá la plantilla de PR y completala.');
+            } else {
+              const required = [
+                ['descripción', 'Descripción', 20],
+                ['issue relacionado', 'Issue relacionado', 1],
+                ['¿cómo se probó?', '¿Cómo se probó?', 10],
+              ];
+              for (const [key, label, min] of required) {
+                const text = section(key);
+                if (text === null) {
+                  errors.body.push(`Falta la sección **${label}**.`);
+                } else if (text.length < min) {
+                  errors.body.push(`La sección **${label}** está vacía o es demasiado corta.`);
+                }
+              }
+
+              const types = section('tipo de cambio');
+              if (types === null) {
+                errors.body.push('Falta la sección **Tipo de cambio**.');
+              } else if (!/^\s*[-*]\s+\[[xX]\]/m.test(types)) {
+                errors.body.push('Marcá al menos una opción en **Tipo de cambio** (`[x]`).');
+              }
+
+              const checklist = section('checklist');
+              if (checklist === null) {
+                errors.body.push('Falta la sección **Checklist**.');
+              } else {
+                const pending = checklist.split('\n').filter(l => /^\s*[-*]\s+\[ \]/.test(l));
+                if (pending.length) {
+                  errors.body.push(
+                    'Quedan ítems sin marcar en el **Checklist**:\n' +
+                    pending.map(l => '  - ' + l.replace(/^\s*[-*]\s+\[ \]\s*/, '')).join('\n')
+                  );
+                }
+              }
+            }
+
+            // 4. Commits
+            const commits = await github.paginate(github.rest.pulls.listCommits, {
+              owner, repo, pull_number: pr.number, per_page: 100,
+            });
+            for (const c of commits) {
+              if (c.parents.length > 1) continue;            // commits de merge
+              const header = c.commit.message.split('\n')[0].trim();
+              if (/^Revert ".+"$/.test(header)) continue;   // botón "Revert" de GitHub
+              const err = checkHeader(header);
+              if (err) errors.commits.push(`\`${c.sha.slice(0, 7)}\` \`${header}\`: ${err}.`);
+            }
+
+            const files = await github.paginate(github.rest.pulls.listFiles, {
+              owner, repo, pull_number: pr.number, per_page: 100,
+            });
+
+            // 5. Labels de área. Quien envía un PR desde un fork sin permisos en el repo no
+            // puede ponerle labels, así que el bot los asigna según las carpetas que toca el
+            // PR y el alcance del título (feat(firmware): ...). Un docente puede corregirlos.
+            const prefix = process.env.REQUIRED_LABEL_PREFIX;
+            const labels = pr.labels.map(l => l.name);
+            const AREAS = JSON.parse(process.env.AREA_RULES);
+            const scope = (pr.title.match(/^\w+\(([^)]+)\)/) || [])[1];
+            const detected = new Set();
+            for (const [label, rule] of Object.entries(AREAS)) {
+              if (scope && rule.scopes.includes(scope.toLowerCase())) detected.add(label);
+              for (const f of files) {
+                if (rule.paths.some(p => p.startsWith('*') ? f.filename.endsWith(p.slice(1)) : f.filename.startsWith(p))) {
+                  detected.add(label);
+                }
+              }
+            }
+            const missing = [...detected].filter(l => !labels.includes(l));
+            if (missing.length) {
+              try {
+                await github.rest.issues.addLabels({ owner, repo, issue_number: pr.number, labels: missing });
+                labels.push(...missing);
+                core.info(`Labels asignados: ${missing.join(', ')}`);
+              } catch (e) {
+                core.warning(`No se pudieron asignar los labels ${missing.join(', ')}: ${e.message}`);
+              }
+            }
+            if (!labels.some(l => l.startsWith(prefix))) {
+              errors.labels.push(
+                `No se pudo detectar el área del PR. Usá un alcance en el título (por ejemplo \`feat(firmware): ...\`) ` +
+                `o pedile a un docente que agregue un label \`${prefix}...\`.`
+              );
+            }
+
+            // 6. Archivos protegidos (solo admins y maintainers pueden modificarlos)
+            const protectedPaths = process.env.PROTECTED_PATHS.split(',').map(p => p.trim()).filter(Boolean);
+            let authorRole = 'none';
+            try {
+              const { data } = await github.rest.repos.getCollaboratorPermissionLevel({ owner, repo, username: pr.user.login });
+              authorRole = data.role_name;
+            } catch (e) {
+              core.info(`No se pudo leer el permiso de ${pr.user.login}: ${e.message}`);
+            }
+            const privileged = ['admin', 'maintain'].includes(authorRole);
+            // Sin permiso de escritura = todavía no le aprobaron su primer PR.
+            const newcomer = !['admin', 'maintain', 'write'].includes(authorRole);
+            if (!privileged && protectedPaths.length) {
+              const touched = new Set();
+              for (const f of files) {
+                for (const name of [f.filename, f.previous_filename]) {
+                  if (name && protectedPaths.some(p => name.startsWith(p))) touched.add(name);
+                }
+              }
+              if (touched.size) {
+                errors.files.push(
+                  `Este PR modifica archivos de ${protectedPaths.map(p => '`' + p + '`').join(', ')}, que solo pueden cambiar los docentes:\n` +
+                  [...touched].map(n => `  - \`${n}\``).join('\n') +
+                  '\n\n  Para quitar esos cambios de tu rama:\n' +
+                  '  ```bash\n' +
+                  `  git fetch upstream\n` +
+                  `  git checkout upstream/${pr.base.ref} -- ${protectedPaths.join(' ')}\n` +
+                  '  git commit -m "chore: revertir cambios en archivos protegidos"\n' +
+                  '  git push\n' +
+                  '  ```\n' +
+                  '  Si el archivo es nuevo, borralo con `git rm`. Si necesitás un cambio en esos archivos, pedíselo a un docente en un issue.'
+                );
+              }
+            }
+
+            // Armado del comentario
+            const titles = {
+              branch: 'Nombre de rama',
+              title: 'Título del PR',
+              body: 'Descripción del PR',
+              commits: 'Commits',
+              labels: 'Labels',
+              files: 'Archivos protegidos',
+            };
+            const failed = Object.keys(errors).filter(k => errors[k].length);
+            const passed = failed.length === 0;
+            const closeForBranch = !branchOk && process.env.CLOSE_ON_INVALID_BRANCH === 'true';
+            const closeForFiles = errors.files.length > 0 && process.env.CLOSE_ON_PROTECTED_CHANGES === 'true';
+            const closePr = (closeForBranch || closeForFiles) && pr.state === 'open';
+
+            const newcomerNote =
+              `\n> [!NOTE]\n> @${pr.user.login}, como es tu primer PR, lo tiene que revisar y aprobar un docente. ` +
+              'Cuando se mergee, vas a recibir permisos para revisar y aprobar los PRs de tus compañeros.\n';
+
+            let comment = `${MARKER}\n`;
+            if (passed) {
+              comment += '## ✅ El PR cumple las convenciones\n\nYa puede revisarse. Recordá que hace falta al menos una aprobación para mergear a `main`.\n';
+              if (newcomer) comment += newcomerNote;
+            } else {
+              comment += `## ❌ El PR no cumple las convenciones\n\n@${pr.user.login}, corregí lo siguiente:\n`;
+              for (const k of Object.keys(titles)) {
+                comment += `\n### ${errors[k].length ? '❌' : '✅'} ${titles[k]}\n`;
+                if (errors[k].length) comment += errors[k].map(e => `- ${e}`).join('\n') + '\n';
+              }
+              if (errors.commits.length) {
+                comment +=
+                  '\n<details><summary>¿Cómo corrijo los commits?</summary>\n\n' +
+                  'Para cambiar el mensaje del último commit:\n```bash\ngit commit --amend -m "feat(firmware): mensaje correcto"\ngit push --force-with-lease\n```\n' +
+                  'Para varios commits, usá `git rebase -i upstream/main`, cambiá `pick` por `reword` en los que quieras corregir y después `git push --force-with-lease`.\n</details>\n';
+              }
+              if (closePr && closeForBranch) {
+                comment +=
+                  '\n> [!WARNING]\n> Este PR se cerró automáticamente porque el nombre de la rama es inválido. ' +
+                  'Creá una rama nueva con el nombre correcto y abrí otro PR:\n' +
+                  '> ```bash\n> git switch -c feat/<tu-usuario>/<cambio>\n> git push -u origin HEAD\n> ```\n';
+              } else if (closePr && closeForFiles) {
+                comment +=
+                  '\n> [!WARNING]\n> Este PR se cerró automáticamente porque modifica archivos protegidos. ' +
+                  'Quitá esos cambios de la rama (ver arriba) y reabrí el PR con el botón **Reopen pull request**.\n';
+              }
+              comment += `\nEste chequeo se vuelve a ejecutar solo cuando editás el PR, cambiás los labels o subís commits. Las convenciones están en [CONTRIBUTING.md](${context.serverUrl}/${owner}/${repo}/blob/${pr.base.repo.default_branch}/CONTRIBUTING.md).`;
+            }
+
+            if (!passed && newcomer) comment += newcomerNote;
+
+            // Publicar o actualizar el comentario del bot (un solo comentario por PR).
+            try {
+              const comments = await github.paginate(github.rest.issues.listComments, {
+                owner, repo, issue_number: pr.number, per_page: 100,
+              });
+              const previous = comments.find(c => c.user.type === 'Bot' && c.body.includes(MARKER));
+              if (previous) {
+                await github.rest.issues.updateComment({ owner, repo, comment_id: previous.id, body: comment });
+              } else if (!passed || newcomer) {
+                await github.rest.issues.createComment({ owner, repo, issue_number: pr.number, body: comment });
+              }
+
+              const failLabel = process.env.FAIL_LABEL;
+              if (passed && labels.includes(failLabel)) {
+                await github.rest.issues.removeLabel({ owner, repo, issue_number: pr.number, name: failLabel });
+              } else if (!passed && !labels.includes(failLabel)) {
+                await github.rest.issues.addLabels({ owner, repo, issue_number: pr.number, labels: [failLabel] });
+              }
+
+              if (closePr) {
+                await github.rest.pulls.update({ owner, repo, pull_number: pr.number, state: 'closed' });
+              }
+            } catch (e) {
+              core.warning(`No se pudo comentar o etiquetar el PR (¿PR desde un fork?): ${e.message}`);
+            }
+
+            await core.summary.addRaw(comment.replace(MARKER, '')).write();
+            if (!passed) core.setFailed(`El PR no cumple las convenciones: ${failed.map(k => titles[k]).join(', ')}.`);

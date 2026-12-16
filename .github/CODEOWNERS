@@ -1,0 +1,7 @@
+# Personas o equipos que tienen que aprobar los cambios en ciertos archivos.
+# Para que sea obligatorio, poné "require_code_owner_review": true en .github/rulesets/main.json
+# y volvé a ejecutar scripts/setup-repo.sh.
+#
+# Ejemplo: exigir la aprobación del equipo docente en las automatizaciones del repo.
+# /.github/   @impatrq/docentes
+# /.githooks/ @impatrq/docentes
